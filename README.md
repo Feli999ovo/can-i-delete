@@ -3,14 +3,14 @@
   <h1>按平 · 看得懂依据的 Windows 空间分析与缓存清理工具</h1>
   <p>说人话的空间透视 · 文件头魔数与独占锁防误删底座 · 微信 / QQ 聊天存储细拆保护</p>
   <p>
-    <a href="https://github.com/Feli999ovo/can-i-delete/releases"><img src="https://img.shields.io/badge/版本-v1.0.1%20安全加固版-2ea44f" alt="v1.0.1 安全加固版" /></a>
+    <a href="https://github.com/Feli999ovo/can-i-delete/releases"><img src="https://img.shields.io/badge/版本-v1.1.0%20极速精简版-2ea44f" alt="v1.1.0 极速精简版" /></a>
     <a href="https://github.com/Feli999ovo/can-i-delete/releases"><img src="https://img.shields.io/badge/平台-Windows%2010%2F11%20x64-2ea44f?logo=windows" alt="Windows 10/11 x64" /></a>
-    <a href="https://github.com/Feli999ovo/can-i-delete/releases"><img src="https://img.shields.io/badge/体积-498%20KB%20纯净绿色免安装-2ea44f" alt="498 KB 纯净绿色免安装" /></a>
+    <a href="https://github.com/Feli999ovo/can-i-delete/releases"><img src="https://img.shields.io/badge/体积-515%20KB%20纯净绿色免安装-2ea44f" alt="515 KB 纯净绿色免安装" /></a>
     <a href="docs/security-audit-report.md"><img src="https://img.shields.io/badge/安全审计-4层50项全量加固-2ea44f" alt="4层50项全量加固审计报告" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/开源协议-MIT%20License-2ea44f" alt="MIT License" /></a>
   </p>
   <h3>
-    <a href="https://github.com/Feli999ovo/can-i-delete/releases/latest">⬇ 下载最新 Windows 绿色便携版 v1.0.1 (ZIP)</a>
+    <a href="https://github.com/Feli999ovo/can-i-delete/releases/latest">⬇ 下载最新 Windows 绿色便携版 v1.1.0 (ZIP)</a>
   </h3>
   <p><b>使用提醒：</b>下载后请先将 ZIP 完整解压到普通文件夹，再双击运行 <code>can-i-delete.exe</code>（切勿直接在压缩包预览窗口内双击）。</p>
 </div>
@@ -96,7 +96,7 @@
 - **便携解压结构**：请保持解压目录完整，不要单独拖出 `can-i-delete.exe` 运行：
 
 ```text
-anping-v1.0.1-win-x64-portable/
+anping-v1.1.0-win-x64-portable/
 ├─ can-i-delete.exe        # 主程序（内嵌多尺寸高清图标）
 ├─ WebView2Loader.dll      # WebView2 原生加载器
 ├─ LICENSE                 # MIT 开源许可证
@@ -116,7 +116,7 @@ anping-v1.0.1-win-x64-portable/
 
 1. **先核对官方 SHA-256 校验值**：在下载目录打开 PowerShell，运行以下命令并核对输出哈希与 [Releases 发布页](https://github.com/Feli999ovo/can-i-delete/releases/latest) 中的 `SHA256SUMS.txt` 完全一致：
    ```powershell
-   Get-FileHash .\anping-v1.0.1-win-x64-portable.zip -Algorithm SHA256
+   Get-FileHash .\anping-v1.1.0-win-x64-portable.zip -Algorithm SHA256
    ```
 2. **确认校验一致后启动**：在蓝色提示窗点击 **「更多信息」** → 点击底部 **「仍要运行」**，后续在同一目录再次打开即不再弹窗。
 
@@ -136,7 +136,7 @@ can-i-delete/
 
 - **零外部构建器编译与供应链校验**：在源码根目录运行 `cmd /c build.bat`，脚本先对随附的 3 个微软 WebView2 DLL 执行 **SHA-256 完整性校验**，再直接调用 Windows 内置 `.NET Framework 4.x csc.exe`（严格遵循 C# 5 `-langversion:5 -warnaserror -platform:x64 -highentropyva+ -optimize+` 零警告、x64 高熵 ASLR / DEP 加固标准），编译产出内嵌多尺寸原生图标的 `can-i-delete.exe`（同时兼容 `can-i-delete.csproj`）。
 - **310+ 项隔离沙盒安全与功能回归测试**：
-  1. 运行 `cmd /c tests\run-tests.bat`：依次执行 `LegacyRepro`（17 项历史防误删回归）、`SelfTest`（**Group A–F 共 291 项**，覆盖十大规则正反例、重解析点拦截、TOCTOU 句柄防掉包、微信数据库硬保护、单实例互斥、日志轮转以及新增 **Group F 32 项全栈安全回归套件**）以及 `AnPingExplanationTest` 人话解释测试；
+  1. 运行 `cmd /c tests\run-tests.bat`：依次执行 `LegacyRepro`（17 项历史防误删回归）、`SelfTest`（**Group A–F 共 295 项**，覆盖十大规则正反例、重解析点拦截、TOCTOU 句柄防掉包、微信数据库硬保护、单实例互斥、日志轮转以及 **Group F 36 项全栈安全与快速通道回归套件**）以及 `AnPingExplanationTest` 人话解释测试；
   2. 运行 `tests\anping-*.cjs` 全部 10 个前端状态机、CSP/XSS 逃逸防护、几何规范、提示音波形与原生 WebView2 便携数据目录（`.NET DirectorySecurity`）契约测试。
   所有自动化测试全程在 `%TEMP%` 或临时隔离沙盒内运行，对本机真实用户文件与系统设置零副作用。
 - **全栈安全审计报告**：四层架构（Host / Engine / Rules / UI）50 项分层（47 项去重）安全审计与修复验证矩阵见 [`docs/security-audit-report.md`](docs/security-audit-report.md)。
