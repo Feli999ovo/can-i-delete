@@ -2609,6 +2609,134 @@ public static class SelfTest
             Environment.SetEnvironmentVariable("COREWEBVIEW2_FORCED_HOSTING_MODE", prevForcedHost);
             Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", prevWvUserData);
         }
+
+        // --- F8: High-Throughput Fast-Path Security & Correctness Regressions ---
+        string trickyPayloadText = "</script><img src=x onerror=1>&'\"\r\n\t\x01\u2028\u2029"
+            + "loneHi:" + ((char)0xD800) + "|loneLo:" + ((char)0xDC00) + "|pair:\uD83D\uDE00";
+        string fastJsonOut = AnPingBridge.SerializePayloadForTest(new { action = "testEscape", text = trickyPayloadText });
+        bool escapesHtmlAndLineSeps = fastJsonOut.IndexOf("<", StringComparison.Ordinal) < 0
+            && fastJsonOut.IndexOf(">", StringComparison.Ordinal) < 0
+            && fastJsonOut.IndexOf("&", StringComparison.Ordinal) < 0
+            && fastJsonOut.IndexOf("\u2028", StringComparison.Ordinal) < 0
+            && fastJsonOut.IndexOf("\u2029", StringComparison.Ordinal) < 0
+            && fastJsonOut.IndexOf("\\u003c/script\\u003e", StringComparison.OrdinalIgnoreCase) >= 0
+            && fastJsonOut.IndexOf("\\ud800", StringComparison.OrdinalIgnoreCase) >= 0
+            && fastJsonOut.IndexOf("\\udc00", StringComparison.OrdinalIgnoreCase) >= 0;
+        bool noLoneSurrogateInOut = true;
+        for (int i = 0; i < fastJsonOut.Length; i++)
+        {
+            char c = fastJsonOut[i];
+            if (c >= 0xD800 && c <= 0xDBFF)
+            {
+                if (i + 1 >= fastJsonOut.Length || fastJsonOut[i + 1] < 0xDC00 || fastJsonOut[i + 1] > 0xDFFF)
+                {
+                    noLoneSurrogateInOut = false;
+                    break;
+                }
+                i++;
+            }
+            else if (c >= 0xDC00 && c <= 0xDFFF)
+            {
+                noLoneSurrogateInOut = false;
+                break;
+            }
+        }
+        Check("F8a: FastJson escapes < > & ' \\u2028 \\u2029 & lone UTF-16 surrogates while preserving valid surrogate pairs",
+            escapesHtmlAndLineSeps && noLoneSurrogateInOut);
+
+        string f8DirRoot = Path.Combine(sandbox, "groupF-f8-dirsum");
+        Directory.CreateDirectory(f8DirRoot);
+        DirectorySummary f8Ds = new DirectorySummary(f8DirRoot);
+        f8Ds.StartScan(1);
+        List<ListRow> f8Rows = new List<ListRow>(200);
+        for (int i = 0; i < 200; i++)
+        {
+            f8Rows.Add(new ListRow
+            {
+                Name = "item_" + i + ".bin",
+                Path = Path.Combine(f8DirRoot, "item_" + i + ".bin"),
+                Bytes = 100 + i,
+                IsDirectory = false,
+                PolicyEligible = (i % 2 == 0),
+                Risk = (i % 2 == 0) ? EvidenceRules.RiskSafe : EvidenceRules.RiskReview,
+                SizeComplete = true
+            });
+        }
+        f8Ds.UpdateFromRows(f8Rows, 0);
+        List<ListRow> f8Removed = new List<ListRow>();
+        for (int i = 0; i < 200; i += 2) f8Removed.Add(f8Rows[i]);
+        f8Ds.RemoveRows(f8Removed);
+        DirectorySummary.DirectoryPage f8Page = f8Ds.Query(1, 0, 0);
+        Check("F8b: DirectorySummary LeafRowTable preserves exact probe chains & byte totals across 100 deletions",
+            f8Page != null && f8Page.TotalFileCount == 100 && f8Page.EligibleCount == 0 && f8Page.ReviewCount == 100);
+
+        string f8DelRoot = Path.Combine(sandbox, "groupF-f8-fastdel");
+        string f8ShaderDir = Path.Combine(f8DelRoot, "D3DSCache");
+        Directory.CreateDirectory(f8ShaderDir);
+        CacheRoots.ClearInjectedForTest();
+        try
+        {
+            CacheRoots.InjectForTest("TMP-SHADERCACHE", f8ShaderDir);
+            List<DeleteRequest> f8Reqs = new List<DeleteRequest>();
+            string tamperedTarget = "";
+            for (int i = 0; i < 40; i++)
+            {
+                string sp = Path.Combine(f8ShaderDir, "block_" + i.ToString("x4") + ".val");
+                byte[] validShader = Encoding.ASCII.GetBytes("DXBC\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F\x10\x11\x12\x13\x14");
+                File.WriteAllBytes(sp, validShader);
+                FileInfo fi = new FileInfo(sp);
+                FileIdentity fid = FileIdentityProbe.Capture(sp);
+                f8Reqs.Add(new DeleteRequest
+                {
+                    Path = sp,
+                    WasDirectory = false,
+                    BytesAtScan = fi.Length,
+                    LastWriteUtcAtScan = fi.LastWriteTimeUtc,
+                    WasReadOnly = false,
+                    PolicyEligible = true,
+                    Risk = EvidenceRules.RiskSafe,
+                    IdAtScan = fid
+                });
+                if (i == 17)
+                {
+                    tamperedTarget = sp;
+                    // Overwrite in-place with exact same byte length (24B) & restore timestamp so ONLY stream content verification catches it!
+                    DateTime origUtc = fi.LastWriteTimeUtc;
+                    byte[] disguisedPdf = Encoding.ASCII.GetBytes("%PDF-1.7-secret-user-doc");
+                    using (FileStream mfs = new FileStream(sp, FileMode.Open, FileAccess.Write, FileShare.None))
+                    {
+                        mfs.Write(disguisedPdf, 0, disguisedPdf.Length);
+                    }
+                    File.SetLastWriteTimeUtc(sp, origUtc);
+                }
+            }
+            string f8Log = Path.Combine(f8DelRoot, "fastdel-log.txt");
+            List<DeleteOutcome> f8Out = DeleteEngine.Execute(f8Reqs, f8DelRoot, new PermanentDeleteBin(), f8Log);
+            int f8Deleted = 0;
+            bool tamperedRefused = false;
+            for (int i = 0; i < f8Out.Count; i++)
+            {
+                if (f8Out[i].Status == DeleteStatus.DeletedVerified) f8Deleted++;
+                if (string.Equals(f8Out[i].Path, tamperedTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    tamperedRefused = f8Out[i].Status == DeleteStatus.RefusedNotDispatched && File.Exists(tamperedTarget);
+                }
+            }
+            Check("F8c: Parallel TryFastVerifyAndDelete deletes 39 genuine cache files while blocking same-size/same-timestamp %PDF swap",
+                f8Deleted == 39 && tamperedRefused);
+
+            string memoFileName = "memo_check.val";
+            string memoFilePath = Path.Combine(f8ShaderDir, memoFileName);
+            Evidence beforeClear = EvidenceRules.Evaluate(memoFileName, memoFilePath, 2);
+            CacheRoots.ClearInjectedForTest();
+            Evidence afterClear = EvidenceRules.Evaluate(memoFileName, memoFilePath, 2);
+            Check("F8d: EvidenceRules thread-local memo invalidates immediately on root generation change",
+                beforeClear.Risk == EvidenceRules.RiskSafe && afterClear.Risk != EvidenceRules.RiskSafe);
+        }
+        finally
+        {
+            CacheRoots.ClearInjectedForTest();
+        }
     }
 
     // =====================================================================

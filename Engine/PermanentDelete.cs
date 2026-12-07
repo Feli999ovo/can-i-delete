@@ -2,220 +2,208 @@ using System;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
 
-/// <summary>
-/// 永久删除后端：只用于「内容已校验」的缓存（npm 包缓存、缩略图缓存、崩溃转储等）。
-///
-/// 为什么不走回收站：IFileOperation 在回收站放不下时可能静默永久删除，且派发前无法完全保证。
-/// 本后端不承诺可恢复，因此该问题不再成立；界面必须如实告知「删除后不可恢复」。
-///
-/// 防替换：先以 DELETE 权限、不跟随重解析点打开文件，在**同一个句柄**上核对最终真实路径、
-/// 卷号 + 文件号、硬链接数、大小、修改时间与内容，再通过该句柄设置删除标记。
-/// 核对与删除作用于同一个文件对象，打开之后路径或上级目录被调包也删不到别的文件。
-/// FileShare.None 等价：不允许其他进程同时打开，正在使用的文件会直接打开失败。
-/// </summary>
-public sealed class PermanentDeleteBin : IRecycleBin
-{
-    public bool IsAvailable(string path, long bytes, bool sizeComplete, out string reason, out DeleteRefusalKind kind)
-    {
-        reason = ""; kind = DeleteRefusalKind.None;
-        if (!sizeComplete) { reason = "目标体积不完整"; kind = DeleteRefusalKind.DirSizeIncomplete; return false; }
+public sealed class PermanentDeleteBin : IRecycleBin {
+    private const uint ExclusiveAccess = EngineWin32.DELETE | EngineWin32.FILE_READ_ATTRIBUTES | EngineWin32.GENERIC_READ;
+
+    public bool IsAvailable(string path, long bytes, bool sizeComplete, out string reason, out DeleteRefusalKind kind) {
+        reason = sizeComplete ? "" : "目标体积不完整";
+        kind = sizeComplete ? DeleteRefusalKind.None : DeleteRefusalKind.DirSizeIncomplete; return sizeComplete;
+    }
+    public RecycleEvidence SendFile(string path) { throw new NotSupportedException("请使用 DeleteVerified"); }
+    public static string DeleteVerified(string p, FileIdentity id) { return DeleteVerified(p, id, -1, DateTime.MinValue, null); }
+
+    private static bool TryWriteTime(ref EngineWin32.BY_HANDLE_FILE_INFORMATION i, out DateTime utc) {
+        utc = DateTime.MinValue; long raw = ((long)i.ftWriteHigh << 32) | i.ftWriteLow;
+        if (raw <= 0) return false;
+        try { utc = DateTime.FromFileTimeUtc(raw); return true; } catch { return false; }
+    }
+    private static T RunWithStream<T>(IntPtr h, long size, Func<Stream, T> fn) {
+        HandleReadStream hs = tlsHandleStream ?? (tlsHandleStream = new HandleReadStream());
+        hs.Attach(h, size); try { return fn(hs); } finally { hs.Detach(); }
+    }
+    private static bool ReadVerifiedFileInfo(IntPtr h, string canon, bool checkDosPath,
+        out EngineWin32.BY_HANDLE_FILE_INFORMATION info, out FileIdentity id, out string expectedLong, out string reason) {
+        id = new FileIdentity(); expectedLong = ""; reason = "";
+        if (!EngineWin32.GetFileInformationByHandle(h, out info)) { reason = "无法读取句柄文件信息"; return false; }
+        if ((info.dwFileAttributes & EngineWin32.FILE_ATTRIBUTE_DIRECTORY) != 0) { reason = "句柄指向目录，不是普通文件"; return false; }
+        if ((info.dwFileAttributes & EngineWin32.FILE_ATTRIBUTE_REPARSE_POINT) != 0) { reason = "句柄指向重解析点"; return false; }
+        if (info.nNumberOfLinks != 1) { reason = "文件存在多个硬链接，拒绝移入回收站"; return false; }
+        if (checkDosPath && !EngineWin32.MatchesFinalDosPath(h, canon, out expectedLong)) {
+            reason = "句柄真实路径与目标路径不一致（存在上级重解析点或重定向）"; return false;
+        }
+        id = new FileIdentity {
+            Ok = true, VolumeSerial = info.dwVolumeSerialNumber, IndexHigh = info.nFileIndexHigh, IndexLow = info.nFileIndexLow
+        };
         return true;
     }
 
-    public RecycleEvidence SendFile(string path) { throw new NotSupportedException("请使用 DeleteVerified"); }
-
-    /// <summary>在同一句柄上核对强身份后删除。返回 null 表示成功，否则返回未删除的原因。</summary>
-    public static string DeleteVerified(string path, FileIdentity expected)
-    { return DeleteVerified(path, expected, -1, DateTime.MinValue, null); }
-
-    /// <summary>
-    /// 在独占句柄上完成全部最终核对后再设置删除标记：最终真实路径、强身份、硬链接数、大小、修改时间，
-    /// 以及（可选）由调用方提供的内容校验。句柄不共享写入，核对之后内容不可能再被改写。
-    /// </summary>
-    public static string DeleteVerified(string path, FileIdentity expected, long expectedBytes, DateTime expectedWriteUtc,
-                                        Func<Stream, string> verifyContent)
-    {
+    public static string DeleteVerified(string path, FileIdentity expected, long expectedBytes,
+        DateTime expectedWriteUtc, Func<Stream, string> verifyContent) {
         string canon = PathGuard.Canonical(path);
-        if (canon.Length == 0 || !PathGuard.IsLocalDrivePath(canon))
-            return "目标路径无效，未删除";
-
-        // 独占打开（share=0）：其他进程不能读、写、删、改名；正在使用的文件会直接打开失败。
-        IntPtr h = CreateFileW(canon, DELETE | FILE_READ_ATTRIBUTES | GENERIC_READ, 0, IntPtr.Zero, OPEN_EXISTING,
-                               FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-        if (h == INVALID || h == IntPtr.Zero)
-            return "无法独占打开（" + new Win32Exception(Marshal.GetLastWin32Error()).Message + "），未删除";
-        try
-        {
-            BY_HANDLE_FILE_INFORMATION info;
-            if (!GetFileInformationByHandle(h, out info)) return "无法读取句柄身份，未删除";
-            if ((info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+        if (canon.Length == 0 || !PathGuard.IsLocalDrivePath(canon)) return "目标路径无效，未删除";
+        IntPtr h = EngineWin32.OpenNoReparse(canon, ExclusiveAccess, 0, EngineWin32.OPEN_EXISTING, 0);
+        if (EngineWin32.IsInvalid(h)) return "无法独占打开（" + EngineWin32.LastWin32Message() + "），未删除";
+        try {
+            EngineWin32.BY_HANDLE_FILE_INFORMATION info; string expectedLong; DateTime w;
+            if (!EngineWin32.GetFileInformationByHandle(h, out info)) return "无法读取句柄身份，未删除";
+            if ((info.dwFileAttributes & (EngineWin32.FILE_ATTRIBUTE_DIRECTORY | EngineWin32.FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
                 return "句柄指向目录或重解析点，未删除";
-
-            string actualFinal;
-            string expectedLong;
-            if (!PathGuard.TryGetFinalDosPath(h, out actualFinal)
-                || !PathGuard.TryGetLongCanonicalPath(canon, out expectedLong)
-                || !string.Equals(actualFinal, expectedLong, StringComparison.OrdinalIgnoreCase))
+            if (!EngineWin32.MatchesFinalDosPath(h, canon, out expectedLong))
                 return "句柄真实路径与目标路径不一致（存在上级重解析点或重定向），未删除";
-
             ulong index = ((ulong)info.nFileIndexHigh << 32) | info.nFileIndexLow;
             if (!expected.Ok || info.dwVolumeSerialNumber != expected.VolumeSerial || index != expected.Index)
                 return "打开的文件与扫描时不是同一个（已被替换），未删除";
             if (info.nNumberOfLinks != 1) return "文件存在多个硬链接，删除一处无法收回空间，未删除";
             long size = ((long)info.nFileSizeHigh << 32) | info.nFileSizeLow;
             if (expectedBytes >= 0 && size != expectedBytes) return "文件大小已变化，未删除";
-            if (expectedWriteUtc != DateTime.MinValue)
-            {
-                long rawWrite = ((long)info.ftWriteHigh << 32) | info.ftWriteLow;
-                DateTime w;
-                try { w = DateTime.FromFileTimeUtc(rawWrite); }
-                catch { return "文件修改时间无效，未删除"; }
+            if (expectedWriteUtc != DateTime.MinValue) {
+                if (!TryWriteTime(ref info, out w)) return "文件修改时间无效，未删除";
                 if (Math.Abs((w - expectedWriteUtc).TotalSeconds) > 2) return "文件修改时间已变化，未删除";
             }
-            if (verifyContent != null)
-            {
-                string bad;
-                // 句柄所有权仍归本方法：ownsHandle=false，由 finally 统一关闭。
-                using (var fs = new FileStream(new SafeFileHandle(h, false), FileAccess.Read)) bad = verifyContent(fs);
-                if (bad != null) return "最终内容复核未通过（" + bad + "），未删除";
-            }
-            var disposition = new FILE_DISPOSITION_INFO { DeleteFile = true };
-            if (!SetFileInformationByHandle(h, FileDispositionInfo, ref disposition, Marshal.SizeOf(disposition)))
-                return "设置删除标记失败（" + new Win32Exception(Marshal.GetLastWin32Error()).Message + "），未删除";
-            return null;
-        }
-        finally { CloseHandle(h); }   // 句柄关闭时文件真正移除
+            string bad = verifyContent == null ? null : RunWithStream(h, size, verifyContent);
+            if (bad != null) return "最终内容复核未通过（" + bad + "），未删除";
+            return EngineWin32.DisposeStandard(h) ? null : ("设置删除标记失败（" + EngineWin32.LastWin32Message() + "），未删除");
+        } finally { EngineWin32.CloseHandle(h); }
     }
 
-    /// <summary>
-    /// 基于目录句柄安全删除空目录（消除 path-based Directory.Delete TOCTOU 与上级重解析点绕过）：
-    /// 独占打开目录句柄（不跟随重解析点），核验确为普通目录且最终真实路径与期望路径一致后，
-    /// 通过同一句柄设置 FileDispositionInfo；若目录非空，OS 原子拒绝。
-    /// </summary>
-    public static bool TryDeleteEmptyDirVerified(string dir)
-    {
+    internal static DeleteOutcome BuildPermanentOutcome(string reqPath, string opId, string target,
+        FileIdentity nowId, string refused, bool checkManaged) {
+        bool gone = IsPathGoneFast(target) && (!checkManaged || (!File.Exists(target) && !Directory.Exists(target)));
+        DeleteStatus st = DeleteStatus.OutcomeUnknown; string det;
+        if (refused == null && gone) {
+            st = DeleteStatus.DeletedVerified;
+            det = "已永久删除（不可恢复）；删除前已在同一句柄上核对最终路径、身份、大小、时间与内容";
+        } else if (refused != null && !gone) {
+            FileIdentity after = FileIdentityProbe.Capture(target); bool same = after.Ok && after.SameAs(nowId);
+            st = same ? DeleteStatus.FailedStillPresent : DeleteStatus.OutcomeUnknown;
+            det = refused + (same ? "；原文件仍在、未改变" : "；原位置对象身份已变化，请人工核实");
+        } else det = "删除结果无法核对（报告=" + (refused ?? "成功") + "，原路径仍在=" + !gone + "），已停止";
+        return new DeleteOutcome { Path = reqPath, OpId = opId, Dispatch = DispatchState.Dispatched, Status = st, Detail = det };
+    }
+    internal static bool TryFastVerifyAndDelete(DeleteRequest r, string target, string leafName, string expLong,
+        DateTime nowUtc, string bId, string opId, DeleteLog.WriterSession log, ref bool intent, out DeleteOutcome outcome) {
+        outcome = null;
+        if (log == null || !r.IdAtScan.Ok || r.BytesAtScan < 0 || r.LastWriteUtcAtScan == DateTime.MinValue) return false;
+        IntPtr h = EngineWin32.OpenNoReparse(target, ExclusiveAccess, 0, EngineWin32.OPEN_EXISTING, 0);
+        if (EngineWin32.IsInvalid(h)) return false;
+        FileIdentity nowId; bool closed = false; string refused = null;
+        try {
+            EngineWin32.BY_HANDLE_FILE_INFORMATION info; string u1, u2; DateTime writeUtc;
+            if (!ReadVerifiedFileInfo(h, target, false, out info, out nowId, out u1, out u2)) return false;
+            long size = ((long)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+            bool roNow = (info.dwFileAttributes & EngineWin32.FILE_ATTRIBUTE_READONLY) != 0;
+            if (!nowId.SameAs(r.IdAtScan) || size != r.BytesAtScan || roNow != r.WasReadOnly) return false;
+            if (!TryWriteTime(ref info, out writeUtc) || Math.Abs((writeUtc - r.LastWriteUtcAtScan).TotalSeconds) > 2.0)
+                return false;
+            if (!PathGuard.VerifyFinalDosPathEquals(h, expLong)) return false;
+            ScanItem live = new ScanItem {
+                Path = target, Name = leafName, Bytes = size, SizeComplete = true,
+                LastWriteUtc = writeUtc, Days = Math.Max(0, (int)(nowUtc - writeUtc).TotalDays)
+            };
+            Evidence fresh = RunWithStream(h, size, delegate(Stream s) {
+                return SafetyPolicy.DecideForOpenExclusiveStream(live, s, writeUtc, nowUtc);
+            });
+            if (!fresh.PolicyEligible || fresh.Risk != r.Risk) return false;
+            string intentWhy;
+            if (!log.WriteIntent(opId, bId, r, target, out intentWhy)) {
+                outcome = DeleteEngine.NoDispatch(r, opId, DeleteRefusalKind.LogUnwritable, "审计日志写入 intent 失败，已拒绝派发操作（" + intentWhy + "）。未执行任何操作。");
+                return true;
+            }
+            intent = true;
+            if (!EngineWin32.MarkHandleForImmediateDelete(h)) refused = "设置删除标记失败（" + EngineWin32.LastWin32Message() + "），未删除";
+            EngineWin32.CloseHandle(h); closed = true;
+        } finally { if (!closed) EngineWin32.CloseHandle(h); }
+        outcome = BuildPermanentOutcome(r.Path, opId, target, nowId, refused, false);
+        return true;
+    }
+    internal static bool IsPathGoneFast(string path) {
+        if (EngineWin32.GetFileAttributesW(path) != EngineWin32.INVALID_FILE_ATTRIBUTES) return false;
+        int err = Marshal.GetLastWin32Error();
+        return err == EngineWin32.ERROR_FILE_NOT_FOUND || err == EngineWin32.ERROR_PATH_NOT_FOUND;
+    }
+    public static bool TryDeleteEmptyDirVerified(string dir) {
         string canon = PathGuard.Canonical(dir);
         if (canon.Length <= 3 || !PathGuard.IsLocalDrivePath(canon)) return false;
-
-        IntPtr h = CreateFileW(canon, DELETE | FILE_READ_ATTRIBUTES, 0, IntPtr.Zero, OPEN_EXISTING,
-                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-        if (h == INVALID || h == IntPtr.Zero) return false;
-        try
-        {
-            BY_HANDLE_FILE_INFORMATION info;
-            if (!GetFileInformationByHandle(h, out info)) return false;
-            if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
-            if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
-
-            string actualFinal;
-            string expectedLong;
-            if (!PathGuard.TryGetFinalDosPath(h, out actualFinal)
-                || !PathGuard.TryGetLongCanonicalPath(canon, out expectedLong)
-                || !string.Equals(actualFinal, expectedLong, StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            FILE_DISPOSITION_INFO disposition = new FILE_DISPOSITION_INFO { DeleteFile = true };
-            return SetFileInformationByHandle(h, FileDispositionInfo, ref disposition, Marshal.SizeOf(disposition));
-        }
-        finally { CloseHandle(h); }
+        IntPtr h = EngineWin32.OpenNoReparse(canon, EngineWin32.DELETE | EngineWin32.FILE_READ_ATTRIBUTES,
+            0, EngineWin32.OPEN_EXISTING, EngineWin32.FILE_FLAG_BACKUP_SEMANTICS);
+        if (EngineWin32.IsInvalid(h)) return false;
+        try {
+            EngineWin32.BY_HANDLE_FILE_INFORMATION info; string expectedLong;
+            return EngineWin32.GetFileInformationByHandle(h, out info)
+                && (info.dwFileAttributes & EngineWin32.FILE_ATTRIBUTE_DIRECTORY) != 0
+                && (info.dwFileAttributes & EngineWin32.FILE_ATTRIBUTE_REPARSE_POINT) == 0
+                && EngineWin32.MatchesFinalDosPath(h, canon, out expectedLong) && EngineWin32.DisposeStandard(h);
+        } finally { EngineWin32.CloseHandle(h); }
     }
-
-    /// <summary>
-    /// 在不跟随重解析点的句柄上核验单个普通文件：非目录、非重解析点、单硬链接、
-    /// 句柄最终真实路径与期望长路径一致，并输出强身份与规范长路径（供单文件回收前与 PreDeleteItem 复用）。
-    /// </summary>
-    internal static bool VerifySingleFileHandle(string path, out FileIdentity id, out string expectedLong, out string reason)
-    {
-        id = new FileIdentity();
-        expectedLong = "";
-        reason = "";
-
+    internal static bool VerifySingleFileHandle(string path, out FileIdentity id, out string expectedLong, out string reason) {
+        id = new FileIdentity(); expectedLong = ""; reason = "";
         string canon = PathGuard.Canonical(path);
-        if (canon.Length == 0 || !PathGuard.IsLocalDrivePath(canon))
-        {
-            reason = "目标路径无效";
-            return false;
-        }
-
-        IntPtr h = CreateFileW(canon, FILE_READ_ATTRIBUTES, SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
-                               FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-        if (h == INVALID || h == IntPtr.Zero)
-        {
-            reason = "无法读取目标文件句柄（" + new Win32Exception(Marshal.GetLastWin32Error()).Message + "）";
-            return false;
-        }
-        try
-        {
-            BY_HANDLE_FILE_INFORMATION info;
-            if (!GetFileInformationByHandle(h, out info))
-            {
-                reason = "无法读取句柄文件信息";
-                return false;
-            }
-            if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-            {
-                reason = "句柄指向目录，不是普通文件";
-                return false;
-            }
-            if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-            {
-                reason = "句柄指向重解析点";
-                return false;
-            }
-            if (info.nNumberOfLinks != 1)
-            {
-                reason = "文件存在多个硬链接，拒绝移入回收站";
-                return false;
-            }
-
-            string actualFinal;
-            if (!PathGuard.TryGetFinalDosPath(h, out actualFinal)
-                || !PathGuard.TryGetLongCanonicalPath(canon, out expectedLong)
-                || !string.Equals(actualFinal, expectedLong, StringComparison.OrdinalIgnoreCase))
-            {
-                reason = "句柄真实路径与目标路径不一致（存在上级重解析点或重定向）";
-                return false;
-            }
-
-            id.Ok = true;
-            id.VolumeSerial = info.dwVolumeSerialNumber;
-            id.IndexHigh = info.nFileIndexHigh;
-            id.IndexLow = info.nFileIndexLow;
-            return true;
-        }
-        finally { CloseHandle(h); }
+        if (canon.Length == 0 || !PathGuard.IsLocalDrivePath(canon)) { reason = "目标路径无效"; return false; }
+        uint sh = EngineWin32.SHARE_ALL;
+        IntPtr h = EngineWin32.OpenNoReparse(canon, EngineWin32.FILE_READ_ATTRIBUTES, sh, EngineWin32.OPEN_EXISTING, 0);
+        if (EngineWin32.IsInvalid(h)) { reason = "无法读取目标文件句柄（" + EngineWin32.LastWin32Message() + "）"; return false; }
+        try {
+            EngineWin32.BY_HANDLE_FILE_INFORMATION info;
+            return ReadVerifiedFileInfo(h, canon, true, out info, out id, out expectedLong, out reason);
+        } finally { EngineWin32.CloseHandle(h); }
     }
 
-    private static readonly IntPtr INVALID = new IntPtr(-1);
-    private const uint DELETE = 0x00010000;
-    private const uint FILE_READ_ATTRIBUTES = 0x80;
-    private const uint GENERIC_READ = 0x80000000;
-    private const uint SHARE_ALL = 0x01 | 0x02 | 0x04;
-    private const uint OPEN_EXISTING = 3;
-    private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
-    private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
-    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
-    private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
-    private const int FileDispositionInfo = 4;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FILE_DISPOSITION_INFO { [MarshalAs(UnmanagedType.U1)] public bool DeleteFile; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BY_HANDLE_FILE_INFORMATION
-    {
-        public uint dwFileAttributes, ftCreationLow, ftCreationHigh, ftAccessLow, ftAccessHigh, ftWriteLow, ftWriteHigh;
-        public uint dwVolumeSerialNumber, nFileSizeHigh, nFileSizeLow, nNumberOfLinks, nFileIndexHigh, nFileIndexLow;
+    internal sealed class HandleReadStream : Stream {
+        private IntPtr handle;
+        private long fileLen, logicalPos, handlePos;
+        private readonly byte[] headCache = new byte[512];
+        private int headCachedBytes;
+        private bool headLoaded;
+        public void Attach(IntPtr h, long len) {
+            handle = h; fileLen = len; logicalPos = handlePos = headCachedBytes = 0; headLoaded = false;
+        }
+        public void Detach() { handle = IntPtr.Zero; }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return true; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { return fileLen; } }
+        public override long Position { get { return logicalPos; } set { Seek(value, SeekOrigin.Begin); } }
+        public override void Flush() { }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        public override long Seek(long off, SeekOrigin origin) {
+            if (origin != SeekOrigin.Begin && origin != SeekOrigin.Current && origin != SeekOrigin.End)
+                throw new ArgumentOutOfRangeException("origin");
+            long target = origin == SeekOrigin.Begin ? off : origin == SeekOrigin.Current ? logicalPos + off : fileLen + off;
+            if (target < 0) throw new IOException("Seek before beginning of stream.");
+            return logicalPos = target;
+        }
+        private void EnsureOsPos(long pos) {
+            if (handlePos != pos && !EngineWin32.SetFilePointerEx(handle, pos, out handlePos, 0))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        public override int Read(byte[] buffer, int offset, int count) {
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException();
+            if (count == 0 || logicalPos >= fileLen) return 0;
+            if (!headLoaded && logicalPos == 0 && count <= headCache.Length) {
+                EnsureOsPos(0); uint got, want = (uint)Math.Min((long)headCache.Length, fileLen);
+                if (!EngineWin32.ReadFile(handle, headCache, want, out got, IntPtr.Zero))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                headCachedBytes = (int)got; handlePos = got; headLoaded = true;
+            }
+            bool inHead = headLoaded && logicalPos < headCachedBytes
+                && (logicalPos + count <= headCachedBytes || headCachedBytes == fileLen);
+            if (inHead) {
+                int avail = Math.Min(count, (int)(headCachedBytes - logicalPos));
+                Buffer.BlockCopy(headCache, (int)logicalPos, buffer, offset, avail);
+                logicalPos += avail; return avail;
+            }
+            EnsureOsPos(logicalPos);
+            int maxRead = (int)Math.Min((long)count, fileLen - logicalPos);
+            byte[] dst = offset == 0 ? buffer : new byte[Math.Min(maxRead, 8192)];
+            uint gotBytes, ask = (uint)(offset == 0 ? maxRead : dst.Length);
+            if (!EngineWin32.ReadFile(handle, dst, ask, out gotBytes, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (offset != 0 && gotBytes > 0) Buffer.BlockCopy(dst, 0, buffer, offset, (int)gotBytes);
+            logicalPos += gotBytes; handlePos += gotBytes; return (int)gotBytes;
+        }
     }
-
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetFileInformationByHandle(IntPtr h, out BY_HANDLE_FILE_INFORMATION info);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetFileInformationByHandle(IntPtr h, int cls, ref FILE_DISPOSITION_INFO info, int size);
-    [DllImport("kernel32.dll")]
-    private static extern bool CloseHandle(IntPtr h);
+    [ThreadStatic] private static HandleReadStream tlsHandleStream;
 }

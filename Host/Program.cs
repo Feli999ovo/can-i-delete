@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -15,865 +14,333 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-public static class Program
-{
-    private const int ERROR_CANCELLED = 1223;
-    private const int ERROR_ACCESS_DENIED = 5;
-    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
-    private const uint GENERIC_READ = 0x80000000;
-    private const uint FILE_SHARE_READ = 0x00000001;
-    private const uint OPEN_EXISTING = 3;
-    private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
-    private const uint FILE_ATTR_DIRECTORY = 0x00000010;
-    private const uint FILE_ATTR_REPARSE_POINT = 0x00000400;
-    private const uint WTD_UI_NONE = 2;
-    private const uint WTD_REVOKE_NONE = 0;
-    private const uint WTD_CHOICE_FILE = 1;
-    private const uint WTD_STATEACTION_VERIFY = 1;
-    private const uint WTD_STATEACTION_CLOSE = 2;
-    private const uint WTD_REVOCATION_CHECK_NONE = 0x00000010;
-    private const uint WTD_CACHE_ONLY_URL_RETRIEVAL = 0x00001000;
-    private static readonly Guid WINTRUST_ACTION_GENERIC_VERIFY_V2 =
-        new Guid("{00AAC56B-CD44-11d0-8CC2-00C04FC295EE}");
-    private static readonly byte[] WebView2PublicKeyToken =
-        new byte[] { 0x2a, 0x8a, 0xb4, 0x80, 0x44, 0xd2, 0x60, 0x1e };
+internal static class HostWin32 {
+    private const string K32 = "kernel32.dll", U32 = "user32.dll", S32 = "shell32.dll", WT = "wintrust.dll";
+    private const CharSet Uni = CharSet.Unicode;
+    internal const uint FILE_READ_ATTRIBUTES = 0x80, GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000;
+    internal const uint FILE_SHARE_READ = 0x01, SHARE_ALL = 0x07, OPEN_EXISTING = 3, OPEN_ALWAYS = 4;
+    internal const uint FILE_ATTRIBUTE_NORMAL = 0x80, FILE_ATTR_DIRECTORY = 0x10, FILE_ATTR_REPARSE_POINT = 0x0400;
+    internal const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+    internal delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] internal struct FILETIME { public uint Low, High; }
+    [StructLayout(LayoutKind.Sequential)] internal struct DpiRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] internal struct WINTRUST_FILE_INFO { public uint cbStruct; public IntPtr pcwszFilePath, hFile, pgKnownSubject; }
+    [StructLayout(LayoutKind.Sequential)] internal struct BY_HANDLE_FILE_INFORMATION {
+        public uint FileAttributes; public FILETIME CreationTime, LastAccessTime, LastWriteTime;
+        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+    }
+    [StructLayout(LayoutKind.Sequential)] internal struct WINTRUST_DATA {
+        public uint cbStruct; public IntPtr pPolicyCallbackData, pSIPClientData;
+        public uint dwUIChoice, fdwRevocationChecks, dwUnionChoice; public IntPtr pFile;
+        public uint dwStateAction; public IntPtr hWVTStateData, pwszURLReference;
+        public uint dwProvFlags, dwUIContext; public IntPtr pSignatureSettings;
+    }
+    [DllImport(K32, CharSet = Uni, SetLastError = true)] internal static extern bool SetDllDirectory(string p);
+    [DllImport(K32, SetLastError = true)] internal static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport(K32, CharSet = Uni, SetLastError = true)] internal static extern bool QueryFullProcessImageNameW(IntPtr h, uint f, StringBuilder s, ref uint n);
+    [DllImport(K32, SetLastError = true, CharSet = Uni)] internal static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+    [DllImport(K32, SetLastError = true)] internal static extern bool GetFileInformationByHandle(IntPtr h, out BY_HANDLE_FILE_INFORMATION info);
+    [DllImport(K32, SetLastError = true)] internal static extern bool CloseHandle(IntPtr handle);
+    [DllImport(WT, ExactSpelling = true, SetLastError = true)] internal static extern int WinVerifyTrust(IntPtr h, ref Guid g, ref WINTRUST_DATA d);
+    [DllImport(U32)] internal static extern int SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport(U32)] internal static extern bool SetProcessDPIAware();
+    [DllImport(U32, CharSet = Uni, SetLastError = true)] internal static extern uint RegisterWindowMessage(string s);
+    [DllImport(U32, SetLastError = true)] internal static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport(U32, SetLastError = true)] internal static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport(U32, SetLastError = true)] internal static extern bool EnumWindows(EnumWindowsProc fn, IntPtr lParam);
+    [DllImport(U32, SetLastError = true)] internal static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport(U32, CharSet = Uni, SetLastError = true)] internal static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+    [DllImport(U32, CharSet = Uni, SetLastError = true)] internal static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+    [DllImport(U32, SetLastError = true)] internal static extern bool DestroyIcon(IntPtr hIcon);
+    [DllImport(U32)] internal static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport(U32)] internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport(U32)] internal static extern bool IsIconic(IntPtr hWnd);
+    [DllImport(U32, SetLastError = true)] internal static extern bool ChangeWindowMessageFilterEx(IntPtr h, uint m, uint a, IntPtr p);
+    [DllImport(U32)] internal static extern bool SystemParametersInfo(uint act, uint p, out bool v, uint flags);
+    [DllImport(U32)] internal static extern bool ReleaseCapture();
+    [DllImport(U32)] internal static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport(S32, CharSet = Uni, ExactSpelling = true)] internal static extern IntPtr ILCreateFromPathW(string p);
+    [DllImport(S32, ExactSpelling = true)] internal static extern void ILFree(IntPtr pidl);
+    [DllImport(S32, ExactSpelling = true)] internal static extern int SHOpenFolderAndSelectItems(IntPtr p, uint c, IntPtr a, uint f);
+    internal static void SafeCloseHandle(IntPtr h) { if (h != IntPtr.Zero && h != new IntPtr(-1)) { try { CloseHandle(h); } catch { } } }
+}
 
+public static class Program {
+    private const int ERROR_CANCELLED = 1223, ERROR_ACCESS_DENIED = 5;
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private static readonly Guid WINTRUST_ACTION_GENERIC_VERIFY_V2 = new Guid("{00AAC56B-CD44-11d0-8CC2-00C04FC295EE}");
+    private static readonly byte[] WebView2PublicKeyToken = new byte[] { 0x2a, 0x8a, 0xb4, 0x80, 0x44, 0xd2, 0x60, 0x1e };
+    private static readonly string[] SensitiveWebViewVars = new string[] {
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE",
+        "WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
+        "COREWEBVIEW2_FORCED_HOSTING_MODE"
+    };
     private static string startupAutoAction = "";
-    private static bool waitForPreviousInstance;
+    private static bool waitForPreviousInstance, instanceMutexOwned;
     private static Mutex instanceMutex;
-    private static bool instanceMutexOwned;
     private static uint activateWindowMessageId;
 
-    internal static void ClearSensitiveWebView2EnvironmentOverrides()
-    {
-        try
-        {
-            IDictionary envVars = Environment.GetEnvironmentVariables();
-            if (envVars != null)
-            {
-                List<string> toClear = new List<string>();
-                foreach (DictionaryEntry entry in envVars)
-                {
-                    string key = entry.Key as string;
-                    if (string.IsNullOrEmpty(key)) continue;
-                    if (string.Equals(key, "WEBVIEW2_USER_DATA_FOLDER", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    if (key.StartsWith("WEBVIEW2_", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(key, "COREWEBVIEW2_FORCED_HOSTING_MODE", StringComparison.OrdinalIgnoreCase))
-                    {
-                        toClear.Add(key);
-                    }
-                }
-                for (int i = 0; i < toClear.Count; i++)
-                {
-                    try { Environment.SetEnvironmentVariable(toClear[i], null); } catch { }
-                }
-            }
-        }
-        catch { }
-
-        try { Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", null); } catch { }
-        try { Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", null); } catch { }
-        try { Environment.SetEnvironmentVariable("WEBVIEW2_RELEASE_CHANNEL_PREFERENCE", null); } catch { }
-        try { Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", null); } catch { }
-        try { Environment.SetEnvironmentVariable("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", null); } catch { }
-        try { Environment.SetEnvironmentVariable("WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER", null); } catch { }
-        try { Environment.SetEnvironmentVariable("COREWEBVIEW2_FORCED_HOSTING_MODE", null); } catch { }
-    }
-
-    /// <summary>
-    /// 启动命令行请求的自动续扫动作：""（无）、"quick"（--quick-scan）、"chat"（--chat-scan）。
-    /// </summary>
-    public static string StartupAutoAction
-    {
-        get { return startupAutoAction ?? ""; }
-        set { startupAutoAction = value ?? ""; }
-    }
-
-    public static uint ActivateWindowMessageId
-    {
-        get
-        {
-            if (activateWindowMessageId == 0)
-            {
-                try
-                {
-                    activateWindowMessageId = RegisterWindowMessage(BuildActivateMessageName(AppDataPaths.Root));
-                }
-                catch
-                {
-                    activateWindowMessageId = 0;
-                }
-            }
+    private static bool Fail(out string dst, string msg) { dst = msg; return false; }
+    internal static bool IsTrustedLocalPath(string p) { return !string.IsNullOrEmpty(p) && PathGuard.IsLocalDrivePath(p) && !PathGuard.HasAnyReparseComponent(p); }
+    public static string StartupAutoAction { get { return startupAutoAction ?? ""; } set { startupAutoAction = value ?? ""; } }
+    public static string BuildInstanceMutexName(string p) { return "Local\\AnPing_Instance_" + ComputeDataRootHex16(p); }
+    public static string BuildActivateMessageName(string p) { return "AnPing_Activate_" + ComputeDataRootHex16(p); }
+    public static string ConsumeStartupAutoAction() { string act = startupAutoAction ?? ""; startupAutoAction = ""; return act; }
+    public static ProcessStartInfo BuildRevealStartInfo(string fn, string args) { return new ProcessStartInfo(fn, args) { UseShellExecute = false, CreateNoWindow = true }; }
+    public static uint ActivateWindowMessageId {
+        get {
+            if (activateWindowMessageId == 0) { try { activateWindowMessageId = HostWin32.RegisterWindowMessage(BuildActivateMessageName(AppDataPaths.Root)); } catch { } }
             return activateWindowMessageId;
         }
     }
-
-    private static string ComputeDataRootHex16(string dataRootPath)
-    {
+    internal static void ClearSensitiveWebView2EnvironmentOverrides() {
+        foreach (string v in SensitiveWebViewVars) { try { Environment.SetEnvironmentVariable(v, null); } catch { } }
+        try {
+            IDictionary env = Environment.GetEnvironmentVariables();
+            if (env == null) return;
+            foreach (DictionaryEntry de in env) {
+                string k = de.Key as string;
+                if (!string.IsNullOrEmpty(k) && !string.Equals(k, "WEBVIEW2_USER_DATA_FOLDER", StringComparison.OrdinalIgnoreCase)
+                    && (k.StartsWith("WEBVIEW2_", StringComparison.OrdinalIgnoreCase) || string.Equals(k, "COREWEBVIEW2_FORCED_HOSTING_MODE", StringComparison.OrdinalIgnoreCase)))
+                    try { Environment.SetEnvironmentVariable(k, null); } catch { }
+            }
+        } catch { }
+    }
+    private static string ComputeDataRootHex16(string dataRootPath) {
         string canon = PathGuard.Canonical(dataRootPath);
-        if (string.IsNullOrEmpty(canon))
-        {
-            canon = (dataRootPath ?? "").Trim().Replace('/', '\\').TrimEnd('\\');
-        }
-        string normalized = canon.ToLowerInvariant();
-        byte[] inputBytes = Encoding.UTF8.GetBytes(normalized);
-        byte[] hash;
+        if (string.IsNullOrEmpty(canon)) canon = (dataRootPath ?? "").Trim().Replace('/', '\\').TrimEnd('\\');
         using (SHA256 sha = SHA256.Create())
-        {
-            hash = sha.ComputeHash(inputBytes);
-        }
-        StringBuilder sb = new StringBuilder(16);
-        for (int i = 0; i < 8 && i < hash.Length; i++)
-        {
-            sb.Append(hash[i].ToString("x2"));
-        }
-        return sb.ToString();
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(canon.ToLowerInvariant())), 0, 8).Replace("-", "").ToLowerInvariant();
     }
-
-    public static string BuildInstanceMutexName(string dataRootPath)
-    {
-        return "Local\\AnPing_Instance_" + ComputeDataRootHex16(dataRootPath);
+    public static void ReleaseInstanceMutexForRelaunch() {
+        Mutex m = instanceMutex; instanceMutex = null; if (m == null) return;
+        if (instanceMutexOwned) { instanceMutexOwned = false; try { m.ReleaseMutex(); } catch { } }
+        try { m.Dispose(); } catch { }
     }
-
-    public static string BuildActivateMessageName(string dataRootPath)
-    {
-        return "AnPing_Activate_" + ComputeDataRootHex16(dataRootPath);
-    }
-
-    public static void ReleaseInstanceMutexForRelaunch()
-    {
-        Mutex m = instanceMutex;
-        instanceMutex = null;
-        if (m != null)
-        {
-            if (instanceMutexOwned)
-            {
-                instanceMutexOwned = false;
-                try { m.ReleaseMutex(); } catch { }
-            }
-            try { m.Dispose(); } catch { }
+    public static void ParseStartupArgs(string[] args) {
+        startupAutoAction = ""; waitForPreviousInstance = false; if (args == null) return;
+        foreach (string raw in args) {
+            string a = (raw ?? "").Trim();
+            if (string.Equals(a, "--quick-scan", StringComparison.OrdinalIgnoreCase)) startupAutoAction = "quick";
+            else if (string.Equals(a, "--chat-scan", StringComparison.OrdinalIgnoreCase)) startupAutoAction = "chat";
+            else if (string.Equals(a, "--wait-prev", StringComparison.OrdinalIgnoreCase)) waitForPreviousInstance = true;
         }
     }
-
-    public static string ConsumeStartupAutoAction()
-    {
-        string act = startupAutoAction ?? "";
-        startupAutoAction = "";
-        return act;
+    public static bool IsCurrentProcessAdmin() {
+        try { using (var id = WindowsIdentity.GetCurrent()) return id != null && new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator); }
+        catch { return false; }
     }
-
-    public static void ParseStartupArgs(string[] args)
-    {
-        startupAutoAction = "";
-        waitForPreviousInstance = false;
-        if (args == null) return;
-        for (int i = 0; i < args.Length; i++)
-        {
-            string a = args[i] == null ? "" : args[i].Trim();
-            if (string.Equals(a, "--quick-scan", StringComparison.OrdinalIgnoreCase))
-            {
-                startupAutoAction = "quick";
-            }
-            else if (string.Equals(a, "--chat-scan", StringComparison.OrdinalIgnoreCase))
-            {
-                startupAutoAction = "chat";
-            }
-            else if (string.Equals(a, "--wait-prev", StringComparison.OrdinalIgnoreCase))
-            {
-                waitForPreviousInstance = true;
-            }
-        }
-    }
-
-    public static bool IsCurrentProcessAdmin()
-    {
-        try
-        {
-            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-            {
-                if (identity == null) return false;
-                WindowsPrincipal principal = new WindowsPrincipal(identity);
-                return principal.IsInRole(WindowsBuiltInRole.Administrator);
-            }
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    public static bool TryRelaunchAsAdmin(string autoActionArg, out bool cancelledByUser, out string error)
-    {
-        cancelledByUser = false;
-        error = "";
-
-        string rawArg = (autoActionArg ?? "").Trim();
-        string safeArg;
-        if (rawArg.Length == 0)
-        {
-            safeArg = "";
-        }
-        else if (string.Equals(rawArg, "--quick-scan", StringComparison.OrdinalIgnoreCase))
-        {
-            safeArg = "--quick-scan";
-        }
-        else if (string.Equals(rawArg, "--chat-scan", StringComparison.OrdinalIgnoreCase))
-        {
-            safeArg = "--chat-scan";
-        }
-        else
-        {
-            error = "启动参数不在允许范围内，已拒绝重启。";
-            return false;
-        }
-
-        string rawExe = "";
-        try { rawExe = Application.ExecutablePath; } catch { rawExe = ""; }
+    public static bool TryRelaunchAsAdmin(string autoActionArg, out bool cancelledByUser, out string error) {
+        cancelledByUser = false; error = "";
+        string rawArg = (autoActionArg ?? "").Trim(), rawExe = "";
+        if (rawArg.Length > 0 && !string.Equals(rawArg, "--quick-scan", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(rawArg, "--chat-scan", StringComparison.OrdinalIgnoreCase))
+            return Fail(out error, "启动参数不在允许范围内，已拒绝重启。");
+        try { rawExe = Application.ExecutablePath; } catch { }
         string exePath = PathGuard.Canonical(rawExe);
-        if (string.IsNullOrEmpty(exePath)
-            || !PathGuard.IsLocalDrivePath(exePath)
-            || PathGuard.HasAnyReparseComponent(exePath)
-            || !File.Exists(exePath))
-        {
-            error = "当前可执行文件路径无效或不受信任，无法以管理员身份重新启动。";
-            return false;
-        }
-
-        try
-        {
-            string launchArgs = string.IsNullOrEmpty(safeArg) ? "--wait-prev" : (safeArg + " --wait-prev");
-
-            ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = exePath;
-            psi.Arguments = launchArgs;
-            psi.UseShellExecute = true;
-            psi.Verb = "runas";
-            psi.WorkingDirectory = Environment.SystemDirectory;
-
-            Process started = Process.Start(psi);
-            if (started == null)
-            {
-                error = "未能启动管理员进程，继续以普通模式运行。";
-                return false;
-            }
-            ReleaseInstanceMutexForRelaunch();
-            try { started.Dispose(); } catch { }
+        if (!IsTrustedLocalPath(exePath) || !File.Exists(exePath))
+            return Fail(out error, "当前可执行文件路径无效或不受信任，无法以管理员身份重新启动。");
+        try {
+            string args = rawArg.Length == 0 ? "--wait-prev" : (rawArg.ToLowerInvariant() + " --wait-prev");
+            Process started = Process.Start(new ProcessStartInfo(exePath, args) {
+                UseShellExecute = true, Verb = "runas", WorkingDirectory = Environment.SystemDirectory
+            });
+            if (started == null) return Fail(out error, "未能启动管理员进程，继续以普通模式运行。");
+            ReleaseInstanceMutexForRelaunch(); try { started.Dispose(); } catch { }
             return true;
-        }
-        catch (Win32Exception wex)
-        {
-            if (wex.NativeErrorCode == ERROR_CANCELLED)
-            {
-                cancelledByUser = true;
-                error = "已取消管理员授权，继续以普通模式运行。";
-                return false;
-            }
-            error = "无法以管理员身份重新启动（" + wex.Message + "）。";
-            return false;
-        }
-        catch (Exception ex)
-        {
-            error = "无法以管理员身份重新启动（" + ex.GetType().Name + "：" + ex.Message + "）。";
-            return false;
-        }
+        } catch (Win32Exception wex) {
+            cancelledByUser = wex.NativeErrorCode == ERROR_CANCELLED;
+            return Fail(out error, cancelledByUser ? "已取消管理员授权，继续以普通模式运行。" : ("无法以管理员身份重新启动（" + wex.Message + "）。"));
+        } catch (Exception ex) { return Fail(out error, "无法以管理员身份重新启动（" + ex.GetType().Name + "：" + ex.Message + "）。"); }
     }
-
-    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FILETIME { public uint Low; public uint High; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BY_HANDLE_FILE_INFORMATION
-    {
-        public uint FileAttributes;
-        public FILETIME CreationTime;
-        public FILETIME LastAccessTime;
-        public FILETIME LastWriteTime;
-        public uint VolumeSerialNumber;
-        public uint FileSizeHigh;
-        public uint FileSizeLow;
-        public uint NumberOfLinks;
-        public uint FileIndexHigh;
-        public uint FileIndexLow;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WINTRUST_FILE_INFO
-    {
-        public uint cbStruct;
-        public IntPtr pcwszFilePath;
-        public IntPtr hFile;
-        public IntPtr pgKnownSubject;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WINTRUST_DATA
-    {
-        public uint cbStruct;
-        public IntPtr pPolicyCallbackData;
-        public IntPtr pSIPClientData;
-        public uint dwUIChoice;
-        public uint fdwRevocationChecks;
-        public uint dwUnionChoice;
-        public IntPtr pFile;
-        public uint dwStateAction;
-        public IntPtr hWVTStateData;
-        public IntPtr pwszURLReference;
-        public uint dwProvFlags;
-        public uint dwUIContext;
-        public IntPtr pSignatureSettings;
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool SetDllDirectory(string lpPathName);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
-
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern IntPtr CreateFileW(string name, uint access, uint share,
-        IntPtr security, uint disposition, uint flags, IntPtr template);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetFileInformationByHandle(IntPtr handle, out BY_HANDLE_FILE_INFORMATION info);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr handle);
-
-    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid pgActionID, ref WINTRUST_DATA pWVTData);
-
-    [DllImport("user32.dll")]
-    private static extern int SetProcessDpiAwarenessContext(IntPtr value);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetProcessDPIAware();
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern uint RegisterWindowMessage(string lpString);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool AllowSetForegroundWindow(int dwProcessId);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-
-    private static void SignalExistingInstance(uint activateMsgId)
-    {
+    private static void SignalExistingInstance(uint activateMsgId) {
         if (activateMsgId == 0) return;
-
-        int selfPid = 0;
-        try { selfPid = Process.GetCurrentProcess().Id; } catch { selfPid = 0; }
-
-        string selfExe = "";
-        try { selfExe = PathGuard.Canonical(Application.ExecutablePath); } catch { selfExe = ""; }
-
-        StringBuilder titleBuf = new StringBuilder(64);
-        StringBuilder classBuf = new StringBuilder(128);
-        StringBuilder pathBuf = new StringBuilder(1024);
-
-        try
-        {
-            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
-            {
-                if (hWnd == IntPtr.Zero) return true;
-
+        int selfPid = 0; string selfExe = "";
+        try { selfPid = Process.GetCurrentProcess().Id; selfExe = PathGuard.Canonical(Application.ExecutablePath); } catch { }
+        StringBuilder titleBuf = new StringBuilder(64), classBuf = new StringBuilder(128), pathBuf = new StringBuilder(1024);
+        try {
+            HostWin32.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
                 uint winPid;
-                GetWindowThreadProcessId(hWnd, out winPid);
-                if (winPid == 0 || (int)winPid == selfPid) return true;
-
-                titleBuf.Length = 0;
-                int titleLen = GetWindowTextW(hWnd, titleBuf, titleBuf.Capacity);
-                if (titleLen <= 0 || !string.Equals(titleBuf.ToString(), "按平", StringComparison.Ordinal))
-                {
-                    return true;
-                }
-
+                if (hWnd == IntPtr.Zero) return true;
+                HostWin32.GetWindowThreadProcessId(hWnd, out winPid); titleBuf.Length = 0;
+                if (winPid == 0 || (int)winPid == selfPid || HostWin32.GetWindowTextW(hWnd, titleBuf, 64) <= 0
+                    || !string.Equals(titleBuf.ToString(), "按平", StringComparison.Ordinal)) return true;
                 bool matched = false;
-                IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, winPid);
-                if (hProc != IntPtr.Zero)
-                {
-                    try
-                    {
-                        uint cap = (uint)pathBuf.Capacity;
-                        pathBuf.Length = 0;
-                        if (QueryFullProcessImageNameW(hProc, 0, pathBuf, ref cap) && cap > 0)
-                        {
-                            string targetExe = PathGuard.Canonical(pathBuf.ToString());
-                            if (!string.IsNullOrEmpty(selfExe)
-                                && string.Equals(targetExe, selfExe, StringComparison.OrdinalIgnoreCase))
-                            {
-                                matched = true;
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        try { CloseHandle(hProc); } catch { }
-                    }
-                }
-                else if (Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED)
-                {
-                    // Existing instance may be running elevated; verify WinForms window class before targeted post.
+                IntPtr hProc = HostWin32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, winPid);
+                if (hProc != IntPtr.Zero) {
+                    try {
+                        uint cap = 1024; pathBuf.Length = 0;
+                        bool ok = HostWin32.QueryFullProcessImageNameW(hProc, 0, pathBuf, ref cap) && cap > 0;
+                        matched = ok && !string.IsNullOrEmpty(selfExe)
+                            && string.Equals(PathGuard.Canonical(pathBuf.ToString()), selfExe, StringComparison.OrdinalIgnoreCase);
+                    } finally { HostWin32.SafeCloseHandle(hProc); }
+                } else if (Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED) {
                     classBuf.Length = 0;
-                    int clsLen = GetClassNameW(hWnd, classBuf, classBuf.Capacity);
-                    if (clsLen > 0 && classBuf.ToString().StartsWith("WindowsForms10.Window.", StringComparison.Ordinal))
-                    {
-                        matched = true;
-                    }
+                    matched = HostWin32.GetClassNameW(hWnd, classBuf, 128) > 0
+                        && classBuf.ToString().StartsWith("WindowsForms10.Window.", StringComparison.Ordinal);
                 }
-
-                if (matched)
-                {
-                    try { AllowSetForegroundWindow((int)winPid); } catch { }
-                    try { PostMessage(hWnd, activateMsgId, IntPtr.Zero, IntPtr.Zero); } catch { }
-                    return false;
+                if (matched) {
+                    try { HostWin32.AllowSetForegroundWindow((int)winPid); } catch { }
+                    try { HostWin32.PostMessage(hWnd, activateMsgId, IntPtr.Zero, IntPtr.Zero); } catch { }
                 }
-                return true;
+                return !matched;
             }, IntPtr.Zero);
-        }
-        catch { }
+        } catch { }
     }
-
-    private static bool VerifyWebView2LoaderBeforeHost(out string failureMessage)
-    {
-        failureMessage = "";
-        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+    private static bool VerifyWebView2LoaderBeforeHost(out string failureMessage) {
+        failureMessage = ""; string baseDir = AppDomain.CurrentDomain.BaseDirectory;
         if (string.IsNullOrEmpty(baseDir)) return true;
-
         string loaderPath = Path.Combine(baseDir, "WebView2Loader.dll");
         FileAttributes attrs;
-        try
-        {
-            attrs = File.GetAttributes(loaderPath);
-        }
-        catch (FileNotFoundException)
-        {
-            return true;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return true;
-        }
-        catch
-        {
-            failureMessage = "无法读取 WebView2Loader.dll 的文件属性，已拒绝启动。";
-            return false;
-        }
-
-        if (!PathGuard.IsLocalDrivePath(loaderPath)
-            || (attrs & FileAttributes.Directory) != 0
-            || (attrs & FileAttributes.ReparsePoint) != 0
-            || PathGuard.HasAnyReparseComponent(loaderPath))
-        {
-            failureMessage = "检测到 WebView2Loader.dll 路径不受信任或为符号链接，已拒绝加载。";
-            return false;
-        }
-
-        if (!IsCurrentProcessAdmin())
-        {
-            return true;
-        }
-
-        return VerifyMicrosoftAuthenticode(loaderPath, "WebView2Loader.dll", out failureMessage);
+        try { attrs = File.GetAttributes(loaderPath); }
+        catch (FileNotFoundException) { return true; } catch (DirectoryNotFoundException) { return true; }
+        catch { return Fail(out failureMessage, "无法读取 WebView2Loader.dll 的文件属性，已拒绝启动。"); }
+        if (!IsTrustedLocalPath(loaderPath) || (attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            return Fail(out failureMessage, "检测到 WebView2Loader.dll 路径不受信任或为符号链接，已拒绝加载。");
+        return !IsCurrentProcessAdmin() || VerifyMicrosoftAuthenticode(loaderPath, "WebView2Loader.dll", out failureMessage);
     }
-
-    private static bool VerifyMicrosoftAuthenticode(string filePath, string displayName, out string failureMessage)
-    {
-        failureMessage = "";
-        string expectedLong;
+    private static bool VerifyMicrosoftAuthenticode(string filePath, string name, out string err) {
+        err = ""; string expectedLong, actualFinal;
         if (!PathGuard.TryGetLongCanonicalPath(filePath, out expectedLong) || string.IsNullOrEmpty(expectedLong))
-        {
-            failureMessage = "无法解析 " + displayName + " 的规范路径，已拒绝在管理员模式下加载。";
-            return false;
-        }
-
-        IntPtr hFile = IntPtr.Zero;
-        IntPtr pathPtr = IntPtr.Zero;
-        IntPtr fileInfoPtr = IntPtr.Zero;
-        bool wvtOpened = false;
-        WINTRUST_DATA data = new WINTRUST_DATA();
-        Guid actionGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-        try
-        {
-            hFile = CreateFileW(filePath, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero,
-                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            return Fail(out err, "无法解析 " + name + " 的规范路径，已拒绝在管理员模式下加载。");
+        IntPtr hFile = IntPtr.Zero, pathPtr = IntPtr.Zero, fileInfoPtr = IntPtr.Zero; bool wvtOpened = false;
+        var data = new HostWin32.WINTRUST_DATA(); Guid actionGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        try {
+            hFile = HostWin32.CreateFileW(filePath, HostWin32.GENERIC_READ, HostWin32.FILE_SHARE_READ,
+                IntPtr.Zero, HostWin32.OPEN_EXISTING, HostWin32.FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
             if (hFile == IntPtr.Zero || hFile == new IntPtr(-1))
-            {
-                hFile = IntPtr.Zero;
-                failureMessage = "无法打开 " + displayName + " 进行数字签名校验，已拒绝启动。";
-                return false;
-            }
-
-            BY_HANDLE_FILE_INFORMATION info;
-            if (!GetFileInformationByHandle(hFile, out info)
-                || (info.FileAttributes & FILE_ATTR_REPARSE_POINT) != 0
-                || (info.FileAttributes & FILE_ATTR_DIRECTORY) != 0)
-            {
-                failureMessage = displayName + " 属性校验失败（可能为重解析点），已拒绝启动。";
-                return false;
-            }
-
-            string actualFinal;
+                return Fail(out err, "无法打开 " + name + " 进行数字签名校验，已拒绝启动。");
+            HostWin32.BY_HANDLE_FILE_INFORMATION info;
+            uint badAttr = HostWin32.FILE_ATTR_REPARSE_POINT | HostWin32.FILE_ATTR_DIRECTORY;
+            if (!HostWin32.GetFileInformationByHandle(hFile, out info) || (info.FileAttributes & badAttr) != 0)
+                return Fail(out err, name + " 属性校验失败（可能为重解析点），已拒绝启动。");
             if (!PathGuard.TryGetFinalDosPath(hFile, out actualFinal)
                 || !string.Equals(actualFinal, expectedLong, StringComparison.OrdinalIgnoreCase))
-            {
-                failureMessage = displayName + " 真实路径与预期不符，已拒绝启动。";
-                return false;
-            }
-
+                return Fail(out err, name + " 真实路径与预期不符，已拒绝启动。");
             pathPtr = Marshal.StringToCoTaskMemUni(actualFinal);
-            WINTRUST_FILE_INFO fileInfo = new WINTRUST_FILE_INFO();
-            fileInfo.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_FILE_INFO));
-            fileInfo.pcwszFilePath = pathPtr;
-            fileInfo.hFile = hFile;
-            fileInfo.pgKnownSubject = IntPtr.Zero;
-
-            fileInfoPtr = Marshal.AllocCoTaskMem(Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)));
-            Marshal.StructureToPtr(fileInfo, fileInfoPtr, false);
-
-            data.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_DATA));
-            data.dwUIChoice = WTD_UI_NONE;
-            data.fdwRevocationChecks = WTD_REVOKE_NONE;
-            data.dwUnionChoice = WTD_CHOICE_FILE;
-            data.pFile = fileInfoPtr;
-            data.dwStateAction = WTD_STATEACTION_VERIFY;
-            data.dwProvFlags = WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL;
-
-            int trustResult = WinVerifyTrust(new IntPtr(-1), ref actionGuid, ref data);
-            wvtOpened = true;
-            if (trustResult != 0)
-            {
-                failureMessage = displayName + " 数字签名校验未通过（错误码 0x" + trustResult.ToString("X8") + "），已拒绝在管理员模式下运行。";
-                return false;
-            }
-
+            int fiSize = Marshal.SizeOf(typeof(HostWin32.WINTRUST_FILE_INFO));
+            fileInfoPtr = Marshal.AllocCoTaskMem(fiSize);
+            Marshal.StructureToPtr(new HostWin32.WINTRUST_FILE_INFO { cbStruct = (uint)fiSize, pcwszFilePath = pathPtr, hFile = hFile }, fileInfoPtr, false);
+            data.cbStruct = (uint)Marshal.SizeOf(typeof(HostWin32.WINTRUST_DATA));
+            data.dwUIChoice = 2; data.dwUnionChoice = 1; data.pFile = fileInfoPtr; data.dwStateAction = 1; data.dwProvFlags = 0x10u | 0x1000u;
+            int hr = HostWin32.WinVerifyTrust(new IntPtr(-1), ref actionGuid, ref data); wvtOpened = true;
+            if (hr != 0) return Fail(out err, name + " 数字签名校验未通过（错误码 0x" + hr.ToString("X8") + "），已拒绝在管理员模式下运行。");
             using (X509Certificate cert = X509Certificate.CreateFromSignedFile(actualFinal))
-            {
-                string subject = cert != null ? (cert.Subject ?? "") : "";
-                if (subject.IndexOf("CN=Microsoft Corporation", StringComparison.OrdinalIgnoreCase) < 0)
-                {
-                    failureMessage = displayName + " 签名发布者不是 Microsoft Corporation，已拒绝在管理员模式下运行。";
-                    return false;
-                }
-            }
-
+                if ((cert != null ? (cert.Subject ?? "") : "").IndexOf("CN=Microsoft Corporation", StringComparison.OrdinalIgnoreCase) < 0)
+                    return Fail(out err, name + " 签名发布者不是 Microsoft Corporation，已拒绝在管理员模式下运行。");
             return true;
-        }
-        catch (Exception ex)
-        {
-            failureMessage = "校验 " + displayName + " 完整性失败（" + ex.GetType().Name + "），已拒绝启动。";
-            return false;
-        }
-        finally
-        {
-            if (wvtOpened)
-            {
-                try
-                {
-                    data.dwStateAction = WTD_STATEACTION_CLOSE;
-                    WinVerifyTrust(new IntPtr(-1), ref actionGuid, ref data);
-                }
-                catch { }
-            }
+        } catch (Exception ex) { return Fail(out err, "校验 " + name + " 完整性失败（" + ex.GetType().Name + "），已拒绝启动。"); }
+        finally {
+            if (wvtOpened) { data.dwStateAction = 2; try { HostWin32.WinVerifyTrust(new IntPtr(-1), ref actionGuid, ref data); } catch { } }
             if (fileInfoPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(fileInfoPtr);
             if (pathPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(pathPtr);
-            if (hFile != IntPtr.Zero && hFile != new IntPtr(-1))
-            {
-                try { CloseHandle(hFile); } catch { }
-            }
+            HostWin32.SafeCloseHandle(hFile);
         }
     }
-
-    [STAThread]
-    public static void Main(string[] args)
-    {
-        try { SetDllDirectory(""); } catch { }
-        ClearSensitiveWebView2EnvironmentOverrides();
-
-        ParseStartupArgs(args);
-
-        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
-        catch { try { SetProcessDPIAware(); } catch { } }
-
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-
+    [STAThread] public static void Main(string[] args) {
+        try { HostWin32.SetDllDirectory(""); } catch { }
+        ClearSensitiveWebView2EnvironmentOverrides(); ParseStartupArgs(args);
+        try { HostWin32.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+        catch { try { HostWin32.SetProcessDPIAware(); } catch { } }
+        Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
-
-        uint activateMsgId = ActivateWindowMessageId;
-
-        string mutexName = BuildInstanceMutexName(AppDataPaths.Root);
-        bool waitPrev = !string.IsNullOrEmpty(StartupAutoAction) || waitForPreviousInstance;
-        int waitMs = waitPrev ? 4000 : 0;
-        bool acquired = false;
-        bool createdNew = false;
-        try
-        {
-            MutexSecurity mutexSec = null;
-            try
-            {
-                using (WindowsIdentity ident = WindowsIdentity.GetCurrent())
-                {
-                    SecurityIdentifier userSid = ident != null ? ident.User : null;
-                    if (userSid != null)
-                    {
-                        mutexSec = new MutexSecurity();
-                        mutexSec.AddAccessRule(new MutexAccessRule(
-                            userSid,
-                            MutexRights.Synchronize | MutexRights.Modify,
-                            AccessControlType.Allow));
+        uint activateMsgId = ActivateWindowMessageId; string mutexName = BuildInstanceMutexName(AppDataPaths.Root);
+        int waitMs = (!string.IsNullOrEmpty(StartupAutoAction) || waitForPreviousInstance) ? 4000 : 0;
+        bool acquired = false, createdNew = false;
+        try {
+            MutexSecurity sec = null;
+            try {
+                using (var id = WindowsIdentity.GetCurrent())
+                    if (id != null && id.User != null) {
+                        sec = new MutexSecurity();
+                        sec.AddAccessRule(new MutexAccessRule(id.User, MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
                     }
-                }
-            }
-            catch { mutexSec = null; }
-
-            instanceMutex = mutexSec != null
-                ? new Mutex(false, mutexName, out createdNew, mutexSec)
-                : new Mutex(false, mutexName, out createdNew);
+            } catch { sec = null; }
+            instanceMutex = sec != null ? new Mutex(false, mutexName, out createdNew, sec) : new Mutex(false, mutexName, out createdNew);
             acquired = instanceMutex.WaitOne(waitMs, false);
+        } catch (AbandonedMutexException) { acquired = true; } catch { acquired = false; }
+        if (!acquired) {
+            if (instanceMutex != null) { try { instanceMutex.Dispose(); } catch { } instanceMutex = null; }
+            instanceMutexOwned = false; if (!createdNew && activateMsgId != 0) SignalExistingInstance(activateMsgId); return;
         }
-        catch (AbandonedMutexException)
-        {
-            acquired = true;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            acquired = false;
-        }
-        catch
-        {
-            acquired = false;
-        }
-
-        if (!acquired)
-        {
-            if (instanceMutex != null)
-            {
-                try { instanceMutex.Dispose(); } catch { }
-                instanceMutex = null;
-            }
-            instanceMutexOwned = false;
-            if (!createdNew && activateMsgId != 0)
-            {
-                SignalExistingInstance(activateMsgId);
-            }
-            return;
-        }
-
         instanceMutexOwned = true;
-        try
-        {
+        try {
             string loaderErr;
-            if (!VerifyWebView2LoaderBeforeHost(out loaderErr))
-            {
-                MessageBox.Show(
-                    "「按平」安全校验未通过，已拒绝启动（未修改任何文件）。\n\n" + loaderErr,
-                    "按平 · 组件完整性校验失败",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+            if (!VerifyWebView2LoaderBeforeHost(out loaderErr)) {
+                MessageBox.Show("「按平」安全校验未通过，已拒绝启动（未修改任何文件）。\n\n" + loaderErr, "按平 · 组件完整性校验失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             RunHost();
-        }
-        catch (FileNotFoundException)
-        {
-            ShowWebView2MissingDialog(null);
-        }
-        catch (BadImageFormatException ex)
-        {
-            ShowWebView2MissingDialog(ex.Message);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(
-                "「按平」启动遇到异常，已安全退出（未创建任何文件操作会话）。\n\n" +
-                ex.GetType().Name + "：" + ex.Message,
-                "按平 · 启动异常",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
-        }
-        finally
-        {
-            ReleaseInstanceMutexForRelaunch();
-        }
+        } catch (FileNotFoundException) { ShowWebView2MissingDialog(null); }
+        catch (BadImageFormatException ex) { ShowWebView2MissingDialog(ex.Message); }
+        catch (Exception ex) {
+            MessageBox.Show("「按平」启动遇到异常，已安全退出（未创建任何文件操作会话）。\n\n" + ex.GetType().Name + "：" + ex.Message, "按平 · 启动异常", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        } finally { ReleaseInstanceMutexForRelaunch(); }
     }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunHost()
-    {
-        Application.Run(new AnPingForm());
-    }
-
-    internal static Assembly OnAssemblyResolve(object sender, ResolveEventArgs resolveArgs)
-    {
-        try
-        {
+    [MethodImpl(MethodImplOptions.NoInlining)] private static void RunHost() { Application.Run(new AnPingForm()); }
+    internal static Assembly OnAssemblyResolve(object sender, ResolveEventArgs resolveArgs) {
+        try {
             if (resolveArgs == null || string.IsNullOrEmpty(resolveArgs.Name)) return null;
-            string assemblyName = new AssemblyName(resolveArgs.Name).Name;
-            if (!string.Equals(assemblyName, "Microsoft.Web.WebView2.Core", StringComparison.Ordinal)
-                && !string.Equals(assemblyName, "Microsoft.Web.WebView2.WinForms", StringComparison.Ordinal))
-            {
+            string name = new AssemblyName(resolveArgs.Name).Name, baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            bool isWv = string.Equals(name, "Microsoft.Web.WebView2.Core", StringComparison.Ordinal)
+                || string.Equals(name, "Microsoft.Web.WebView2.WinForms", StringComparison.Ordinal);
+            if (!isWv || !IsTrustedLocalPath(baseDir)) return null;
+            string libDir = Path.Combine(baseDir, "lib"), libPath = Path.Combine(libDir, name + ".dll");
+            if (!Directory.Exists(libDir) || !IsTrustedLocalPath(libDir) || !File.Exists(libPath) || !IsTrustedLocalPath(libPath))
                 return null;
-            }
-
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            if (string.IsNullOrEmpty(baseDir)
-                || !PathGuard.IsLocalDrivePath(baseDir)
-                || PathGuard.HasAnyReparseComponent(baseDir))
-            {
-                return null;
-            }
-
-            string libDir = Path.Combine(baseDir, "lib");
-            string libPath = Path.Combine(libDir, assemblyName + ".dll");
-            if (!Directory.Exists(libDir) || PathGuard.HasAnyReparseComponent(libDir)) return null;
-            if (!File.Exists(libPath) || PathGuard.HasAnyReparseComponent(libPath)) return null;
-
             byte[] token = AssemblyName.GetAssemblyName(libPath).GetPublicKeyToken();
             if (token == null || token.Length != WebView2PublicKeyToken.Length) return null;
-            for (int i = 0; i < token.Length; i++)
-            {
-                if (token[i] != WebView2PublicKeyToken[i]) return null;
-            }
-            if (IsCurrentProcessAdmin())
-            {
-                string sigErr;
-                if (!VerifyMicrosoftAuthenticode(libPath, assemblyName + ".dll", out sigErr))
-                    return null;
-            }
-            return Assembly.LoadFrom(libPath);
-        }
-        catch { }
-        return null;
+            for (int i = 0; i < token.Length; i++) { if (token[i] != WebView2PublicKeyToken[i]) return null; }
+            string sigErr;
+            return (IsCurrentProcessAdmin() && !VerifyMicrosoftAuthenticode(libPath, name + ".dll", out sigErr))
+                ? null : Assembly.LoadFrom(libPath);
+        } catch { return null; }
     }
-
-    internal static void ShowWebView2MissingDialog(string detail)
-    {
-        string msg = "「按平」白瓷界面需要 Microsoft Edge WebView2 Runtime 运行时支持。\n\n" +
-                     "当前系统未检测到可用的 WebView2 运行时组件，程序将安全退出（未修改任何文件）。\n\n" +
-                     "请前往微软官方下载页面安装「Microsoft Edge WebView2 Runtime（常青版引导程序）」后重新打开本程序。";
-        if (!string.IsNullOrEmpty(detail))
-        {
-            msg += "\n\n技术信息：" + detail;
-        }
-        MessageBox.Show(msg, "按平 · 缺少 WebView2 运行时", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    internal static void ShowWebView2MissingDialog(string detail) {
+        string msg = "「按平」白瓷界面需要 Microsoft Edge WebView2 Runtime 运行时支持。\n\n当前系统未检测到可用的 WebView2 运行时组件，程序将安全退出（未修改任何文件）。\n\n请前往微软官方下载页面安装「Microsoft Edge WebView2 Runtime（常青版引导程序）」后重新打开本程序。";
+        MessageBox.Show(string.IsNullOrEmpty(detail) ? msg : (msg + "\n\n技术信息：" + detail),
+            "按平 · 缺少 WebView2 运行时", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
-
-    internal static bool HasShellClsidSegment(string path)
-    {
+    internal static bool HasShellClsidSegment(string path) {
         if (string.IsNullOrEmpty(path)) return false;
-        string[] segments = path.Split(new char[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 0; i < segments.Length; i++)
-        {
-            string seg = segments[i];
-            int idx = seg.IndexOf(".{", StringComparison.Ordinal);
-            while (idx >= 0)
-            {
-                int closeIdx = seg.IndexOf('}', idx + 2);
-                if (closeIdx > idx + 2)
-                {
-                    string inside = seg.Substring(idx + 2, closeIdx - (idx + 2));
-                    Guid parsed;
-                    if (Guid.TryParse(inside, out parsed)) return true;
-                }
-                idx = seg.IndexOf(".{", idx + 2, StringComparison.Ordinal);
+        foreach (string seg in path.Split(new char[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            for (int i = seg.IndexOf(".{", StringComparison.Ordinal); i >= 0; i = seg.IndexOf(".{", i + 2, StringComparison.Ordinal)) {
+                int end = seg.IndexOf('}', i + 2); Guid g;
+                if (end > i + 2 && Guid.TryParse(seg.Substring(i + 2, end - i - 2), out g)) return true;
             }
-        }
         return false;
     }
-
-    private static bool ContainsControlChar(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return false;
-        for (int i = 0; i < s.Length; i++)
-        {
-            if (s[i] < 0x20) return true;
-        }
+    private static bool ContainsControlChar(string s) {
+        for (int i = 0; s != null && i < s.Length; i++) { if (s[i] < 0x20) return true; }
         return false;
     }
-
-    internal static bool TryValidateLocalRevealPath(string path, out string canonicalPath, out string why)
-    {
-        canonicalPath = "";
-        why = "";
-        if (string.IsNullOrEmpty(path)) { why = "路径为空。"; return false; }
-        if (ContainsControlChar(path)) { why = "路径包含控制字符，已拒绝。"; return false; }
-        if (!PathGuard.IsLocalDrivePath(path)) { why = "仅支持本地磁盘绝对路径，已拒绝。"; return false; }
-
+    internal static bool TryValidateLocalRevealPath(string path, out string canonicalPath, out string why) {
+        canonicalPath = ""; why = "";
+        if (string.IsNullOrEmpty(path)) return Fail(out why, "路径为空。");
+        if (ContainsControlChar(path)) return Fail(out why, "路径包含控制字符，已拒绝。");
+        if (!PathGuard.IsLocalDrivePath(path)) return Fail(out why, "仅支持本地磁盘绝对路径，已拒绝。");
         string p;
-        try { p = PathGuard.Canonical(path); } catch { why = "路径无法规范化。"; return false; }
+        try { p = PathGuard.Canonical(path); } catch { return Fail(out why, "路径无法规范化。"); }
         if (string.IsNullOrEmpty(p) || ContainsControlChar(p) || !PathGuard.IsLocalDrivePath(p))
-        {
-            why = "路径无法规范化或不是本地磁盘路径。";
-            return false;
-        }
-        if (p.Length <= 3) { why = "驱动器根目录无法用 /select 定位。"; return false; }
-        if (HasShellClsidSegment(p)) { why = "路径包含 Shell CLSID 扩展段，已拒绝定位。"; return false; }
-        if (PathGuard.HasAnyReparseComponent(p)) { why = "路径包含符号链接或重解析点，已拒绝定位。"; return false; }
-
+            return Fail(out why, "路径无法规范化或不是本地磁盘路径。");
+        if (p.Length <= 3) return Fail(out why, "驱动器根目录无法用 /select 定位。");
+        if (HasShellClsidSegment(p)) return Fail(out why, "路径包含 Shell CLSID 扩展段，已拒绝定位。");
+        if (PathGuard.HasAnyReparseComponent(p)) return Fail(out why, "路径包含符号链接或重解析点，已拒绝定位。");
         bool exists = false;
-        try { exists = File.Exists(p) || Directory.Exists(p); } catch { exists = false; }
-        if (!exists) { why = "该项目已不存在，或已不可访问（可能已被删除、移动或重命名）。"; return false; }
-
-        canonicalPath = p;
-        return true;
+        try { exists = File.Exists(p) || Directory.Exists(p); } catch { }
+        if (!exists) return Fail(out why, "该项目已不存在，或已不可访问（可能已被删除、移动或重命名）。");
+        canonicalPath = p; return true;
     }
-
-    public static bool TryBuildRevealCommand(string path, out string fileName, out string arguments, out string why)
-    {
-        fileName = "";
-        arguments = "";
-        why = "";
-        if (string.IsNullOrEmpty(path)) { why = "路径为空。"; return false; }
-
+    public static bool TryBuildRevealCommand(string path, out string fileName, out string arguments, out string why) {
+        fileName = ""; arguments = ""; why = "";
+        if (string.IsNullOrEmpty(path)) return Fail(out why, "路径为空。");
         if (ContainsControlChar(path) || path.IndexOf('"') >= 0 || path.IndexOf(',') >= 0)
-        {
-            why = "路径包含引号、逗号或控制字符，已拒绝拼接。";
-            return false;
-        }
-
+            return Fail(out why, "路径包含引号、逗号或控制字符，已拒绝拼接。");
         string p;
-        if (!TryValidateLocalRevealPath(path, out p, out why))
-        {
-            return false;
-        }
-
-        if (p.IndexOf('"') >= 0 || p.IndexOf(',') >= 0)
-        {
-            why = "路径包含引号或逗号，已拒绝拼接。";
-            return false;
-        }
-
+        if (!TryValidateLocalRevealPath(path, out p, out why)) return false;
+        if (p.IndexOf('"') >= 0 || p.IndexOf(',') >= 0) return Fail(out why, "路径包含引号或逗号，已拒绝拼接。");
         string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (string.IsNullOrEmpty(win)) win = "C:\\Windows";
-        fileName = Path.Combine(win, "explorer.exe");
-        arguments = "/select,\"" + p + "\"";
-        return true;
-    }
-
-    public static ProcessStartInfo BuildRevealStartInfo(string fileName, string arguments)
-    {
-        ProcessStartInfo psi = new ProcessStartInfo(fileName, arguments);
-        psi.UseShellExecute = false;
-        psi.CreateNoWindow = true;
-        return psi;
+        fileName = Path.Combine(string.IsNullOrEmpty(win) ? "C:\\Windows" : win, "explorer.exe");
+        arguments = "/select,\"" + p + "\""; return true;
     }
 }
